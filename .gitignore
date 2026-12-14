@@ -25,3 +25,15 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local database files
+server/data/*.db
+server/data/*.db-shm
+server/data/*.db-wal
+
+# Backup files
+*.bak
+*.bak-*
+
+# Local project archives
+*.zip
