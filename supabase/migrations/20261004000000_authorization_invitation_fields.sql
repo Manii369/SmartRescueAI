@@ -1,0 +1,6 @@
+ALTER TABLE public.authorization_requests
+  ADD COLUMN IF NOT EXISTS user_id uuid REFERENCES auth.users(id) ON DELETE CASCADE;
+
+ALTER TABLE public.authorization_requests
+  ADD COLUMN IF NOT EXISTS requested_role text NOT NULL DEFAULT 'DISASTER_AUTHORITY'
+  CHECK (requested_role IN ('DISASTER_AUTHORITY', 'POLICE', 'FIRE', 'HOSPITAL', 'RESCUE_OPERATOR', 'GOVERNMENT_OFFICIAL', 'ANALYST'));

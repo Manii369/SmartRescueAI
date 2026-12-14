@@ -1,0 +1,963 @@
+import cors from 'cors'
+import Database from 'better-sqlite3'
+import express from 'express'
+import { createClient } from '@supabase/supabase-js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const dataDir = path.join(__dirname, 'data')
+const dbPath = path.join(dataDir, 'smartrescue.db')
+
+const envPath = path.resolve(__dirname, '../.env')
+if (fs.existsSync(envPath)) process.loadEnvFile(envPath)
+
+fs.mkdirSync(dataDir, { recursive: true })
+
+const db = new Database(dbPath)
+db.pragma('journal_mode = WAL')
+
+const asJson = (value) => JSON.stringify(value ?? [])
+
+const demoEmergencyReports = [
+  {
+    id: 'SR-1042',
+    receivedTime: '08:15',
+    source: 'Call',
+    text: 'Flooding reported near the east river walk. Several homes are inaccessible and people are trapped.',
+    transcript:
+      'Caller states riverbank has overflowed by several feet near the east river walk. Power is out, and multiple residents are sheltering in their cars.',
+    extractedInfo: ['Flooding', 'Stranded residents', 'Power outage'],
+    location: 'Riverside District',
+    affectedPeople: 24,
+    severity: 'Critical',
+    status: 'Escalated',
+  },
+  {
+    id: 'SR-1048',
+    receivedTime: '08:42',
+    source: 'Text Message',
+    text: 'Warehouse fire spreading quickly near industrial zone. Need assistance for smoke evacuation.',
+    transcript:
+      'Text message from local business owner indicates smoke billowing from warehouse. Fire service is on site and evacuation underway.',
+    extractedInfo: ['Warehouse fire', 'Smoke exposure', 'Industrial area'],
+    location: 'North Logistics Park',
+    affectedPeople: 16,
+    severity: 'High',
+    status: 'Investigating',
+  },
+  {
+    id: 'SR-1053',
+    receivedTime: '09:03',
+    source: 'Voice Recording',
+    text: 'Collapsed roof in a residential block after heavy rain. Multiple families require rescue support.',
+    transcript:
+      'Voice clip says an older apartment block has partially collapsed after intense rainfall and residents are trapped on the upper floor.',
+    extractedInfo: ['Structural damage', 'Upper-floor trapping', 'Heavy rain'],
+    location: 'Harbor Heights',
+    affectedPeople: 11,
+    severity: 'Moderate',
+    status: 'New',
+  },
+  {
+    id: 'SR-1058',
+    receivedTime: '09:48',
+    source: 'Call',
+    text: 'Roadside accident with injured passengers near the coastal highway. Ambulance requested.',
+    transcript:
+      'Driver reports a multi-vehicle crash adjacent to the coastal road. Several occupants are injured and traffic is blocked.',
+    extractedInfo: ['Road accident', 'Traffic blockage', 'Injured passengers'],
+    location: 'Coastal Highway',
+    affectedPeople: 8,
+    severity: 'High',
+    status: 'Investigating',
+  },
+]
+
+const demoIncidents = [
+  {
+    id: 'DIS-01',
+    name: 'Riverside Flooding',
+    type: 'Flood',
+    severity: 'Critical',
+    location: 'Riverside District',
+    coordinates: { lat: 40.7128, lng: -74.006 },
+    affectedPeople: 24,
+    resources: ['Rescue boat', 'Medical team', 'Shelter support'],
+    status: 'Active',
+    assignedResources: ['Rescue Boat 2', 'Medical Unit 7'],
+  },
+  {
+    id: 'DIS-02',
+    name: 'Warehouse Fire',
+    type: 'Fire',
+    severity: 'High',
+    location: 'North Logistics Park',
+    coordinates: { lat: 40.726, lng: -73.9913 },
+    affectedPeople: 16,
+    resources: ['Fire team', 'Thermal drone', 'Ambulance'],
+    status: 'Contained',
+    assignedResources: ['Engine 4', 'Drone 1'],
+  },
+  {
+    id: 'DIS-03',
+    name: 'Harbor Collapse',
+    type: 'Structural',
+    severity: 'Moderate',
+    location: 'Harbor Heights',
+    coordinates: { lat: 40.7468, lng: -73.984 },
+    affectedPeople: 11,
+    resources: ['Search team', 'Stabilization crew'],
+    status: 'Monitoring',
+    assignedResources: ['Field Team 3'],
+  },
+  {
+    id: 'DIS-04',
+    name: 'Coastal Highway Crash',
+    type: 'Accident',
+    severity: 'High',
+    location: 'Coastal Highway',
+    coordinates: { lat: 40.7336, lng: -74.0147 },
+    affectedPeople: 8,
+    resources: ['Traffic response', 'Ambulance'],
+    status: 'Active',
+    assignedResources: ['Ambulance 7'],
+  },
+]
+
+const demoVehicles = [
+  {
+    id: 'RV-101',
+    type: 'Rescue Van',
+    team: 'Alpha Response',
+    status: 'Available',
+    location: 'Central Depot',
+    coordinates: { lat: 40.715, lng: -73.998 },
+    assignedIncident: null,
+    estimatedArrival: '4 min',
+    routeStatus: 'Clear',
+    destination: 'Central Depot',
+    journeyStatus: 'Ready',
+  },
+  {
+    id: 'RV-204',
+    type: 'Heavy Rescue Unit',
+    team: 'Harbor Safety',
+    status: 'On Duty',
+    location: 'Riverside District',
+    coordinates: { lat: 40.7128, lng: -74.006 },
+    assignedIncident: 'DIS-01',
+    estimatedArrival: '6 min',
+    routeStatus: 'Clear',
+    destination: 'Riverside District',
+    journeyStatus: 'In Transit',
+  },
+  {
+    id: 'RV-315',
+    type: 'Ambulance',
+    team: 'Medical Support',
+    status: 'In Use',
+    location: 'North Logistics Park',
+    coordinates: { lat: 40.726, lng: -73.9913 },
+    assignedIncident: 'DIS-02',
+    estimatedArrival: '8 min',
+    routeStatus: 'Unknown',
+    destination: 'North Logistics Park',
+    journeyStatus: 'In Transit',
+  },
+  {
+    id: 'RV-419',
+    type: 'Utility Truck',
+    team: 'Field Operations',
+    status: 'Available',
+    location: 'South Yard',
+    coordinates: { lat: 40.705, lng: -74.022 },
+    assignedIncident: null,
+    estimatedArrival: '12 min',
+    routeStatus: 'Clear',
+    destination: 'South Yard',
+    journeyStatus: 'Ready',
+  },
+]
+
+const demoHospitals = [
+  {
+    id: 'H-01',
+    name: 'Mercy General Hospital',
+    city: 'North Harbor',
+    location: 'North Harbor Avenue',
+    coordinates: { lat: 40.739, lng: -74.004 },
+    totalCapacity: 240,
+    currentOccupancy: 138,
+    availableCapacity: 102,
+    injuredAllocated: 18,
+    status: 'Ready',
+  },
+  {
+    id: 'H-02',
+    name: 'Summit Trauma Center',
+    city: 'Downtown',
+    location: 'Summit Boulevard',
+    coordinates: { lat: 40.718, lng: -74.012 },
+    totalCapacity: 180,
+    currentOccupancy: 142,
+    availableCapacity: 38,
+    injuredAllocated: 29,
+    status: 'Limited',
+  },
+  {
+    id: 'H-03',
+    name: 'Cedar Community Care',
+    city: 'Old Town',
+    location: 'Cedar Street',
+    coordinates: { lat: 40.7054, lng: -73.987 },
+    totalCapacity: 160,
+    currentOccupancy: 104,
+    availableCapacity: 56,
+    injuredAllocated: 12,
+    status: 'Ready',
+  },
+]
+
+const createTables = () => {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS reports (
+      id TEXT PRIMARY KEY,
+      received_time TEXT NOT NULL,
+      source TEXT NOT NULL,
+      text TEXT NOT NULL,
+      transcript TEXT NOT NULL,
+      extracted_info TEXT NOT NULL,
+      location TEXT NOT NULL,
+      affected_people INTEGER NOT NULL,
+      severity TEXT NOT NULL,
+      status TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS incidents (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      type TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      location TEXT NOT NULL,
+      coordinates TEXT NOT NULL,
+      affected_people INTEGER NOT NULL,
+      resources TEXT NOT NULL,
+      status TEXT NOT NULL,
+      assigned_resources TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vehicles (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      team TEXT NOT NULL,
+      status TEXT NOT NULL,
+      location TEXT NOT NULL,
+      coordinates TEXT NOT NULL,
+      assigned_incident TEXT,
+      estimated_arrival TEXT NOT NULL,
+      route_status TEXT,
+      destination TEXT,
+      journey_status TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS hospitals (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      city TEXT NOT NULL,
+      location TEXT NOT NULL,
+      coordinates TEXT NOT NULL,
+      total_capacity INTEGER NOT NULL,
+      current_occupancy INTEGER NOT NULL,
+      available_capacity INTEGER NOT NULL,
+      injured_allocated INTEGER NOT NULL,
+      status TEXT NOT NULL
+    );
+  `)
+}
+
+const seedData = () => {
+  const reportCount = db.prepare('SELECT COUNT(*) as count FROM reports').get().count
+  if (reportCount === 0) {
+    const insertReport = db.prepare(`
+      INSERT INTO reports (id, received_time, source, text, transcript, extracted_info, location, affected_people, severity, status)
+      VALUES (@id, @receivedTime, @source, @text, @transcript, @extractedInfo, @location, @affectedPeople, @severity, @status)
+    `)
+
+    const insertIncident = db.prepare(`
+      INSERT INTO incidents (id, name, type, severity, location, coordinates, affected_people, resources, status, assigned_resources)
+      VALUES (@id, @name, @type, @severity, @location, @coordinates, @affectedPeople, @resources, @status, @assignedResources)
+    `)
+
+    const insertVehicle = db.prepare(`
+      INSERT INTO vehicles (id, type, team, status, location, coordinates, assigned_incident, estimated_arrival, route_status, destination, journey_status)
+      VALUES (@id, @type, @team, @status, @location, @coordinates, @assignedIncident, @estimatedArrival, @routeStatus, @destination, @journeyStatus)
+    `)
+
+    const insertHospital = db.prepare(`
+      INSERT INTO hospitals (id, name, city, location, coordinates, total_capacity, current_occupancy, available_capacity, injured_allocated, status)
+      VALUES (@id, @name, @city, @location, @coordinates, @totalCapacity, @currentOccupancy, @availableCapacity, @injuredAllocated, @status)
+    `)
+
+    const reportTransaction = db.transaction((items) => {
+      for (const item of items) insertReport.run(item)
+    })
+
+    reportTransaction(demoEmergencyReports.map((item) => ({
+      ...item,
+      extractedInfo: asJson(item.extractedInfo),
+    })))
+
+    const incidentTransaction = db.transaction((items) => {
+      for (const item of items) insertIncident.run({
+        ...item,
+        coordinates: JSON.stringify(item.coordinates),
+        resources: JSON.stringify(item.resources),
+        assignedResources: JSON.stringify(item.assignedResources),
+      })
+    })
+    incidentTransaction(demoIncidents)
+
+    const vehicleTransaction = db.transaction((items) => {
+      for (const item of items) insertVehicle.run({
+        ...item,
+        coordinates: JSON.stringify(item.coordinates),
+      })
+    })
+    vehicleTransaction(demoVehicles)
+
+    const hospitalTransaction = db.transaction((items) => {
+      for (const item of items) insertHospital.run({
+        ...item,
+        coordinates: JSON.stringify(item.coordinates),
+      })
+    })
+    hospitalTransaction(demoHospitals)
+  }
+}
+
+const normalizeReport = (item) => ({
+  ...item,
+  extractedInfo: JSON.parse(item.extracted_info || '[]'),
+  affectedPeople: Number(item.affected_people),
+  receivedTime: item.received_time,
+})
+
+const normalizeIncident = (item) => ({
+  ...item,
+  coordinates: JSON.parse(item.coordinates || '{}'),
+  affectedPeople: Number(item.affected_people),
+  resources: JSON.parse(item.resources || '[]'),
+  assignedResources: JSON.parse(item.assigned_resources || '[]'),
+})
+
+const normalizeVehicle = (item) => ({
+  ...item,
+  coordinates: JSON.parse(item.coordinates || '{}'),
+  assignedIncident: item.assigned_incident,
+  estimatedArrival: item.estimated_arrival,
+  routeStatus: item.route_status,
+  journeyStatus: item.journey_status,
+})
+
+const normalizeHospital = (item) => ({
+  ...item,
+  coordinates: JSON.parse(item.coordinates || '{}'),
+  totalCapacity: Number(item.total_capacity),
+  currentOccupancy: Number(item.current_occupancy),
+  availableCapacity: Number(item.available_capacity),
+  injuredAllocated: Number(item.injured_allocated),
+})
+
+const app = express()
+app.use(cors())
+app.use(express.json({ limit: '2mb' }))
+
+const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
+const supabaseSecretKey = process.env.SUPABASE_SECRET_KEY
+const supabaseAdmin = supabaseUrl && supabaseSecretKey
+  ? createClient(supabaseUrl, supabaseSecretKey, {
+      auth: {
+        autoRefreshToken: false,
+        persistSession: false,
+        detectSessionInUrl: false,
+      },
+    })
+  : null
+
+const validRoles = new Set([
+  'SUPER_ADMIN',
+  'DISASTER_AUTHORITY',
+  'POLICE',
+  'FIRE',
+  'HOSPITAL',
+  'RESCUE_OPERATOR',
+  'GOVERNMENT_OFFICIAL',
+  'ANALYST',
+])
+
+const authorizationRequestFields = [
+  'fullName',
+  'officialEmail',
+  'phone',
+  'organization',
+  'department',
+  'designation',
+  'district',
+  'state',
+  'reason',
+  'requestedRole',
+]
+
+const getInviteRedirectUrl = (req) => {
+  const configuredAppUrl = process.env.APP_BASE_URL
+  let appUrl
+
+  if (process.env.NODE_ENV === 'production') {
+    if (!configuredAppUrl) throw new Error('APP_BASE_URL must be configured in production.')
+    appUrl = new URL(configuredAppUrl)
+    if (appUrl.protocol !== 'https:') throw new Error('APP_BASE_URL must use HTTPS in production.')
+  } else {
+    const requestOrigin = req.get('origin')
+    appUrl = new URL(requestOrigin || configuredAppUrl || '')
+    if (
+      appUrl.protocol !== 'http:' ||
+      !['localhost', '127.0.0.1', '[::1]'].includes(appUrl.hostname)
+    ) {
+      throw new Error('The local invite origin must be a localhost URL.')
+    }
+  }
+
+  if (!['http:', 'https:'].includes(appUrl.protocol)) {
+    throw new Error('APP_BASE_URL must use HTTP or HTTPS.')
+  }
+
+  return `${appUrl.origin}/set-password`
+}
+
+const normalizeAuthorizationRequest = (request) => ({
+  id: request.id,
+  userId: request.user_id || '',
+  requestedRole: request.requested_role,
+  fullName: request.full_name,
+  officialEmail: request.official_email,
+  phone: request.phone || '',
+  organization: request.organization,
+  department: request.department,
+  designation: request.designation,
+  employeeId: request.employee_id || '',
+  district: request.district,
+  state: request.state,
+  reason: request.reason,
+  status: request.status,
+  reviewedBy: request.reviewed_by || undefined,
+  reviewedAt: request.reviewed_at || undefined,
+  rejectionReason: request.rejection_reason || undefined,
+  createdAt: request.created_at,
+})
+
+const requireSupabaseAdmin = (_req, res, next) => {
+  if (!supabaseAdmin) {
+    res.status(503).json({
+      error: 'Authorization services are not configured on the server.',
+    })
+    return
+  }
+  next()
+}
+
+const requireApprovedSuperAdmin = async (req, res, next) => {
+  const authorization = req.get('authorization') || ''
+  const token = authorization.match(/^Bearer\s+(.+)$/i)?.[1]
+
+  if (!token) {
+    res.status(401).json({ error: 'Authentication required.' })
+    return
+  }
+
+  const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token)
+  if (authError || !user) {
+    res.status(401).json({ error: 'Your session is invalid or expired.' })
+    return
+  }
+
+  const { data: profile, error: profileError } = await supabaseAdmin
+    .from('profiles')
+    .select('id, role, authorization_status')
+    .eq('id', user.id)
+    .maybeSingle()
+
+  if (profileError) {
+    console.error('ADMIN PROFILE VERIFICATION ERROR:', profileError.message)
+    res.status(500).json({ error: 'Unable to verify administrator authorization.' })
+    return
+  }
+
+  if (profile?.role !== 'SUPER_ADMIN' || profile.authorization_status !== 'APPROVED') {
+    res.status(403).json({ error: 'Approved SUPER_ADMIN access is required.' })
+    return
+  }
+
+  req.authorizedAdmin = profile
+  next()
+}
+
+const findOrCreateOrganization = async (request) => {
+  const { data: existing, error: lookupError } = await supabaseAdmin
+    .from('organizations')
+    .select('id')
+    .eq('name', request.organization)
+    .eq('district', request.district)
+    .eq('state', request.state)
+    .limit(1)
+    .maybeSingle()
+
+  if (lookupError) throw lookupError
+  if (existing) return existing.id
+
+  const { data: created, error: createError } = await supabaseAdmin
+    .from('organizations')
+    .insert({
+      name: request.organization,
+      district: request.district,
+      state: request.state,
+      type: 'Emergency Operations',
+    })
+    .select('id')
+    .single()
+
+  if (createError) throw createError
+  return created.id
+}
+
+const findOrCreateDepartment = async (request, organizationId) => {
+  const { data: existing, error: lookupError } = await supabaseAdmin
+    .from('departments')
+    .select('id')
+    .eq('name', request.department)
+    .eq('organization_id', organizationId)
+    .limit(1)
+    .maybeSingle()
+
+  if (lookupError) throw lookupError
+  if (existing) return existing.id
+
+  const { data: created, error: createError } = await supabaseAdmin
+    .from('departments')
+    .insert({ name: request.department, organization_id: organizationId })
+    .select('id')
+    .single()
+
+  if (createError) throw createError
+  return created.id
+}
+
+app.post('/api/authorization-requests', requireSupabaseAdmin, async (req, res) => {
+  const payload = req.body || {}
+  const missingFields = authorizationRequestFields.filter(
+    (field) => typeof payload[field] !== 'string' || !payload[field].trim(),
+  )
+
+  if (
+    missingFields.length ||
+    typeof payload.employeeId !== 'string' ||
+    !validRoles.has(payload.requestedRole) ||
+    payload.requestedRole === 'SUPER_ADMIN'
+  ) {
+    res.status(400).json({ error: 'Complete all required authorization request fields.' })
+    return
+  }
+
+  const email = payload.officialEmail.trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    res.status(400).json({ error: 'Enter a valid official email address.' })
+    return
+  }
+
+  const { data: existing, error: lookupError } = await supabaseAdmin
+    .from('authorization_requests')
+    .select('id, status')
+    .eq('official_email', email)
+    .in('status', ['PENDING', 'APPROVED'])
+    .limit(1)
+    .maybeSingle()
+
+  if (lookupError) {
+    console.error('AUTHORIZATION REQUEST LOOKUP ERROR:', lookupError.message)
+    res.status(500).json({ error: 'Unable to submit the authorization request.' })
+    return
+  }
+  if (existing) {
+    res.status(409).json({ error: 'An active authorization request already exists for this email.' })
+    return
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from('authorization_requests')
+    .insert({
+      full_name: payload.fullName.trim(),
+      official_email: email,
+      phone: payload.phone.trim(),
+      organization: payload.organization.trim(),
+      department: payload.department.trim(),
+      designation: payload.designation.trim(),
+      employee_id: payload.employeeId.trim() || null,
+      district: payload.district.trim(),
+      state: payload.state.trim(),
+      reason: payload.reason.trim(),
+      requested_role: payload.requestedRole,
+      status: 'PENDING',
+    })
+    .select('*')
+    .single()
+
+  if (error || !data) {
+    console.error('AUTHORIZATION REQUEST INSERT ERROR:', error?.message)
+    res.status(500).json({ error: 'Unable to submit the authorization request.' })
+    return
+  }
+
+  res.status(201).json(normalizeAuthorizationRequest(data))
+})
+
+app.get('/api/admin/authorization-requests', requireSupabaseAdmin, requireApprovedSuperAdmin, async (_req, res) => {
+  const { data, error } = await supabaseAdmin
+    .from('authorization_requests')
+    .select('*')
+    .order('created_at', { ascending: false })
+
+  if (error) {
+    console.error('AUTHORIZATION REQUEST LIST ERROR:', error.message)
+    res.status(500).json({ error: 'Unable to load authorization requests.' })
+    return
+  }
+
+  res.json((data || []).map(normalizeAuthorizationRequest))
+})
+
+app.post('/api/admin/authorization/approve', requireSupabaseAdmin, requireApprovedSuperAdmin, async (req, res) => {
+  const requestId = req.body?.authorizationRequestId
+  if (typeof requestId !== 'string' || !requestId) {
+    res.status(400).json({ error: 'An authorization request ID is required.' })
+    return
+  }
+
+  const { data: request, error: requestError } = await supabaseAdmin
+    .from('authorization_requests')
+    .select('*')
+    .eq('id', requestId)
+    .maybeSingle()
+
+  if (requestError) {
+    console.error('AUTHORIZATION REQUEST READ ERROR:', requestError.message)
+    res.status(500).json({ error: 'Unable to review this authorization request.' })
+    return
+  }
+  if (!request) {
+    res.status(404).json({ error: 'Authorization request not found.' })
+    return
+  }
+  if (request.status !== 'PENDING') {
+    res.status(409).json({ error: 'Only pending authorization requests can be approved.' })
+    return
+  }
+  if (!validRoles.has(request.requested_role) || request.requested_role === 'SUPER_ADMIN') {
+    res.status(400).json({ error: 'The requested role is invalid. Correct the request before approval.' })
+    return
+  }
+
+  let invitedUserId
+  let profileCreated = false
+
+  try {
+    const inviteRedirectUrl = getInviteRedirectUrl(req)
+    const { data: invited, error: inviteError } = await supabaseAdmin.auth.admin.inviteUserByEmail(
+      request.official_email,
+      {
+        data: {
+          full_name: request.full_name,
+          organization: request.organization,
+          department: request.department,
+          designation: request.designation,
+          district: request.district,
+          state: request.state,
+          requested_role: request.requested_role,
+        },
+        redirectTo: inviteRedirectUrl,
+      },
+    )
+
+    if (inviteError || !invited.user) {
+      const alreadyRegistered = inviteError?.message?.toLowerCase().includes('already')
+      res.status(409).json({
+        error: alreadyRegistered
+          ? 'An Auth account already exists for this email. Link it to an authorization request before approval.'
+          : 'Unable to send the account setup invitation. Check Supabase email and redirect URL configuration.',
+      })
+      return
+    }
+
+    invitedUserId = invited.user.id
+    const organizationId = await findOrCreateOrganization(request)
+    const departmentId = await findOrCreateDepartment(request, organizationId)
+
+    const { error: profileError } = await supabaseAdmin
+      .from('profiles')
+      .insert({
+        id: invitedUserId,
+        full_name: request.full_name,
+        email: request.official_email,
+        phone: request.phone,
+        organization_id: organizationId,
+        department_id: departmentId,
+        designation: request.designation,
+        district: request.district,
+        state: request.state,
+        role: request.requested_role,
+        authorization_status: 'APPROVED',
+      })
+
+    if (profileError) throw profileError
+    profileCreated = true
+
+    const { data: updatedRequest, error: updateError } = await supabaseAdmin
+      .from('authorization_requests')
+      .update({
+        user_id: invitedUserId,
+        status: 'APPROVED',
+        reviewed_by: req.authorizedAdmin.id,
+        reviewed_at: new Date().toISOString(),
+        rejection_reason: null,
+      })
+      .eq('id', request.id)
+      .eq('status', 'PENDING')
+      .select('*')
+      .maybeSingle()
+
+    if (updateError) throw updateError
+    if (!updatedRequest) throw new Error('The request was changed by another administrator.')
+
+    res.json({
+      success: true,
+      request: normalizeAuthorizationRequest(updatedRequest),
+      message: 'Invitation sent successfully. The applicant can now set their password.',
+    })
+  } catch (error) {
+    console.error('AUTHORIZATION APPROVAL ERROR:', error?.message || error)
+    if (profileCreated && invitedUserId) {
+      await supabaseAdmin.from('profiles').delete().eq('id', invitedUserId)
+    }
+    if (invitedUserId) {
+      await supabaseAdmin.auth.admin.deleteUser(invitedUserId)
+    }
+    res.status(500).json({ error: 'Approval could not be completed. The request remains pending.' })
+  }
+})
+
+app.post('/api/admin/authorization-requests/:id/reject', requireSupabaseAdmin, requireApprovedSuperAdmin, async (req, res) => {
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : ''
+  if (!reason) {
+    res.status(400).json({ error: 'A rejection reason is required.' })
+    return
+  }
+
+  const { data: existingRequest, error: readError } = await supabaseAdmin
+    .from('authorization_requests')
+    .select('id, user_id')
+    .eq('id', req.params.id)
+    .eq('status', 'PENDING')
+    .maybeSingle()
+
+  if (readError) {
+    console.error('AUTHORIZATION REJECTION READ ERROR:', readError.message)
+    res.status(500).json({ error: 'Unable to reject this authorization request.' })
+    return
+  }
+  if (!existingRequest) {
+    res.status(404).json({ error: 'Pending authorization request not found.' })
+    return
+  }
+
+  const { data: request, error } = await supabaseAdmin
+    .from('authorization_requests')
+    .update({
+      status: 'REJECTED',
+      reviewed_by: req.authorizedAdmin.id,
+      reviewed_at: new Date().toISOString(),
+      rejection_reason: reason,
+    })
+    .eq('id', req.params.id)
+    .eq('status', 'PENDING')
+    .select('*')
+    .maybeSingle()
+
+  if (error) {
+    console.error('AUTHORIZATION REJECTION ERROR:', error.message)
+    res.status(500).json({ error: 'Unable to reject this authorization request.' })
+    return
+  }
+  if (!request) {
+    res.status(404).json({ error: 'Pending authorization request not found.' })
+    return
+  }
+
+  if (existingRequest.user_id) {
+    const { error: profileError } = await supabaseAdmin
+      .from('profiles')
+      .update({ authorization_status: 'REJECTED', updated_at: new Date().toISOString() })
+      .eq('id', existingRequest.user_id)
+
+    if (profileError) {
+      console.error('REJECTED PROFILE UPDATE ERROR:', profileError.message)
+      await supabaseAdmin
+        .from('authorization_requests')
+        .update({ status: 'PENDING', reviewed_by: null, reviewed_at: null, rejection_reason: null })
+        .eq('id', request.id)
+      res.status(500).json({ error: 'The request could not be fully rejected. Please retry.' })
+      return
+    }
+  }
+
+  res.json(normalizeAuthorizationRequest(request))
+})
+
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', database: 'sqlite' })
+})
+
+app.get('/api/reports', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM reports ORDER BY id DESC').all()
+  res.json(rows.map(normalizeReport))
+})
+
+app.post('/api/reports', (req, res) => {
+  const payload = req.body
+  const report = {
+    id: payload.id || `SR-${Date.now()}`,
+    receivedTime: payload.receivedTime || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    source: payload.source || 'Call',
+    text: payload.text || '',
+    transcript: payload.transcript || '',
+    extractedInfo: payload.extractedInfo || [],
+    location: payload.location || 'Unknown',
+    affectedPeople: Number(payload.affectedPeople || 0),
+    severity: payload.severity || 'Moderate',
+    status: payload.status || 'New',
+  }
+
+  db.prepare(`
+    INSERT INTO reports (id, received_time, source, text, transcript, extracted_info, location, affected_people, severity, status)
+    VALUES (@id, @receivedTime, @source, @text, @transcript, @extractedInfo, @location, @affectedPeople, @severity, @status)
+  `).run({
+    ...report,
+    extractedInfo: asJson(report.extractedInfo),
+  })
+
+  res.status(201).json(report)
+})
+
+app.get('/api/incidents', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM incidents ORDER BY id DESC').all()
+  res.json(rows.map(normalizeIncident))
+})
+
+app.post('/api/incidents', (req, res) => {
+  const payload = req.body
+  const incident = {
+    id: payload.id || `DIS-${Date.now()}`,
+    name: payload.name || 'New incident',
+    type: payload.type || 'Incident',
+    severity: payload.severity || 'Moderate',
+    location: payload.location || 'Unknown',
+    coordinates: payload.coordinates || { lat: 0, lng: 0 },
+    affectedPeople: Number(payload.affectedPeople || 0),
+    resources: payload.resources || [],
+    status: payload.status || 'Active',
+    assignedResources: payload.assignedResources || [],
+  }
+
+  db.prepare(`
+    INSERT INTO incidents (id, name, type, severity, location, coordinates, affected_people, resources, status, assigned_resources)
+    VALUES (@id, @name, @type, @severity, @location, @coordinates, @affectedPeople, @resources, @status, @assignedResources)
+  `).run({
+    ...incident,
+    coordinates: JSON.stringify(incident.coordinates),
+    resources: JSON.stringify(incident.resources),
+    assignedResources: JSON.stringify(incident.assignedResources),
+  })
+
+  res.status(201).json(incident)
+})
+
+app.get('/api/vehicles', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM vehicles ORDER BY id ASC').all()
+  res.json(rows.map(normalizeVehicle))
+})
+
+app.post('/api/vehicles', (req, res) => {
+  const payload = req.body
+  const vehicle = {
+    id: payload.id || `RV-${Date.now()}`,
+    type: payload.type || 'Utility',
+    team: payload.team || 'Field Ops',
+    status: payload.status || 'Available',
+    location: payload.location || 'Base',
+    coordinates: payload.coordinates || { lat: 0, lng: 0 },
+    assignedIncident: payload.assignedIncident || null,
+    estimatedArrival: payload.estimatedArrival || '5 min',
+    routeStatus: payload.routeStatus || 'Clear',
+    destination: payload.destination || 'Base',
+    journeyStatus: payload.journeyStatus || 'Ready',
+  }
+
+  db.prepare(`
+    INSERT INTO vehicles (id, type, team, status, location, coordinates, assigned_incident, estimated_arrival, route_status, destination, journey_status)
+    VALUES (@id, @type, @team, @status, @location, @coordinates, @assignedIncident, @estimatedArrival, @routeStatus, @destination, @journeyStatus)
+  `).run({
+    ...vehicle,
+    coordinates: JSON.stringify(vehicle.coordinates),
+  })
+
+  res.status(201).json(vehicle)
+})
+
+app.get('/api/hospitals', (_req, res) => {
+  const rows = db.prepare('SELECT * FROM hospitals ORDER BY id ASC').all()
+  res.json(rows.map(normalizeHospital))
+})
+
+app.post('/api/hospitals', (req, res) => {
+  const payload = req.body
+  const hospital = {
+    id: payload.id || `H-${Date.now()}`,
+    name: payload.name || 'New hospital',
+    city: payload.city || 'Regional',
+    location: payload.location || 'Central',
+    coordinates: payload.coordinates || { lat: 0, lng: 0 },
+    totalCapacity: Number(payload.totalCapacity || 0),
+    currentOccupancy: Number(payload.currentOccupancy || 0),
+    availableCapacity: Number(payload.availableCapacity || 0),
+    injuredAllocated: Number(payload.injuredAllocated || 0),
+    status: payload.status || 'Ready',
+  }
+
+  db.prepare(`
+    INSERT INTO hospitals (id, name, city, location, coordinates, total_capacity, current_occupancy, available_capacity, injured_allocated, status)
+    VALUES (@id, @name, @city, @location, @coordinates, @totalCapacity, @currentOccupancy, @availableCapacity, @injuredAllocated, @status)
+  `).run({
+    ...hospital,
+    coordinates: JSON.stringify(hospital.coordinates),
+  })
+
+  res.status(201).json(hospital)
+})
+
+createTables()
+seedData()
+
+const PORT = Number(process.env.PORT || 4000)
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Smart Rescue AI API running on http://localhost:${PORT}`)
+})
